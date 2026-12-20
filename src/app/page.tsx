@@ -1,69 +1,363 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { useCallback, useEffect, useState } from "react";
+import {
+  BookOpen,
+  Cloud,
+  FileUp,
+  Headphones,
+  Loader2,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { PdfReader } from "@/components/PdfReader";
+import {
+  downloadDrivePdf,
+  getSavedDriveSession,
+  listDrivePdfs,
+  requestDriveAccessToken,
+  type DrivePdfFile,
+} from "@/lib/googleDrive";
+import { createSampleBookPdf } from "@/lib/samplePdf";
+import { deleteBook, getBookPdf, listBooks, saveBook } from "@/lib/storage";
+import type { BookMeta } from "@/types/book";
+
+const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
+
+export default function HomePage() {
+  const [books, setBooks] = useState<BookMeta[]>([]);
+  const [activeBook, setActiveBook] = useState<BookMeta | null>(null);
+  const [activePdfBuffer, setActivePdfBuffer] = useState<ArrayBuffer | null>(null);
+
+  const [driveToken, setDriveToken] = useState<string | null>(null);
+  const [driveFiles, setDriveFiles] = useState<DrivePdfFile[]>([]);
+  const [loadingDrive, setLoadingDrive] = useState(false);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refreshLibrary = useCallback(async () => {
+    const saved = await listBooks();
+    setBooks(saved);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    listBooks().then((saved) => {
+      if (!active) return;
+      setBooks(saved);
+
+      // Restore Google Drive session automatically so user doesn't have to reconnect every time
+      const savedSession = getSavedDriveSession();
+      if (savedSession.cachedFiles.length > 0) {
+        setDriveFiles(savedSession.cachedFiles);
+      }
+      if (savedSession.token) {
+        setDriveToken(savedSession.token);
+        listDrivePdfs(savedSession.token)
+          .then((files) => {
+            if (active) setDriveFiles(files);
+          })
+          .catch(() => {});
+      } else if (savedSession.wasConnected && GOOGLE_CLIENT_ID && navigator.onLine) {
+        requestDriveAccessToken(GOOGLE_CLIENT_ID, { silent: true })
+          .then(async (token) => {
+            if (!active) return;
+            setDriveToken(token);
+            const files = await listDrivePdfs(token);
+            if (active) setDriveFiles(files);
+          })
+          .catch(() => {});
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleDriveLogin = useCallback(async (): Promise<string | null> => {
+    setError(null);
+    if (!GOOGLE_CLIENT_ID) {
+      setError(
+        "Google Drive Client ID is not configured yet. Add NEXT_PUBLIC_GOOGLE_CLIENT_ID in .env.local to connect your Drive, or upload a PDF from your device below!"
+      );
+      return null;
+    }
+    try {
+      setLoadingDrive(true);
+      const token = await requestDriveAccessToken(GOOGLE_CLIENT_ID);
+      setDriveToken(token);
+      const files = await listDrivePdfs(token);
+      setDriveFiles(files);
+      return token;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Google Drive sign-in failed");
+      return null;
+    } finally {
+      setLoadingDrive(false);
+    }
+  }, []);
+
+  const handleOpenDrivePdf = async (file: DrivePdfFile) => {
+    if (!driveToken) return;
+    setError(null);
+    setOpeningId(file.id);
+    try {
+      let buffer = await getBookPdf(file.id);
+      if (!buffer) {
+        buffer = await downloadDrivePdf(driveToken, file.id);
+      }
+      const meta: BookMeta = {
+        id: file.id,
+        title: file.name.replace(/\.pdf$/i, ""),
+        source: "drive",
+        driveFileId: file.id,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveBook(meta, buffer);
+      await refreshLibrary();
+      setActiveBook(meta);
+      setActivePdfBuffer(buffer);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to open Drive PDF");
+    } finally {
+      setOpeningId(null);
+    }
+  };
+
+  const handleLocalUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const id = `local-${file.name}-${file.size}`;
+      const meta: BookMeta = {
+        id,
+        title: file.name.replace(/\.pdf$/i, ""),
+        source: "local",
+        updatedAt: new Date().toISOString(),
+      };
+      await saveBook(meta, buffer);
+      await refreshLibrary();
+      setActiveBook(meta);
+      setActivePdfBuffer(buffer);
+    } catch {
+      setError("Could not read that PDF file.");
+    }
+  };
+
+  const handleOpenSample = async () => {
+    const buffer = createSampleBookPdf();
+    const meta: BookMeta = {
+      id: "sample-active-recall",
+      title: "Sample Book: Active Recall & Voice Notes",
+      source: "local",
+      updatedAt: new Date().toISOString(),
+    };
+    await saveBook(meta, buffer);
+    await refreshLibrary();
+    setActiveBook(meta);
+    setActivePdfBuffer(buffer);
+  };
+
+  const handleOpenCachedBook = async (book: BookMeta) => {
+    setOpeningId(book.id);
+    setError(null);
+    try {
+      let buffer = await getBookPdf(book.id);
+      if (!buffer && book.source === "drive" && book.driveFileId && driveToken) {
+        buffer = await downloadDrivePdf(driveToken, book.driveFileId);
+        await saveBook(book, buffer);
+      }
+      if (!buffer) {
+        setError("PDF not cached offline. Connect to Google Drive to download it.");
+        return;
+      }
+      setActiveBook(book);
+      setActivePdfBuffer(buffer);
+    } finally {
+      setOpeningId(null);
+    }
+  };
+
+  const handleDeleteBook = async (id: string) => {
+    await deleteBook(id);
+    await refreshLibrary();
+  };
+
+  if (activeBook && activePdfBuffer) {
+    return (
+      <PdfReader
+        book={activeBook}
+        pdfBuffer={activePdfBuffer}
+        driveToken={driveToken}
+        onRequestDriveLogin={handleDriveLogin}
+        onBack={() => {
+          setActiveBook(null);
+          setActivePdfBuffer(null);
+          refreshLibrary();
+        }}
+      />
+    );
+  }
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
+    <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6">
+      {/* Header */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="flex items-center gap-2 text-amber-600">
+            <Headphones className="h-6 w-6" />
+            <span className="text-sm font-bold uppercase tracking-wider">BookVoice</span>
+          </div>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-100">
+            Your Books, Explained in Your Own Voice
           </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+          <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
+            Attach audio notes to any paragraph and record Chapter Gists at the start of each chapter.
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+        <button
+          type="button"
+          onClick={handleDriveLogin}
+          disabled={loadingDrive}
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-stone-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-stone-800 disabled:opacity-50 dark:bg-amber-600 dark:hover:bg-amber-700"
+        >
+          {loadingDrive ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Cloud className="h-4 w-4" />
+          )}
+          {driveToken ? "Refresh Google Drive" : "Connect Google Drive"}
+        </button>
+      </div>
+
+      {error && (
+        <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          {error}
         </div>
-      </main>
-    </div>
+      )}
+
+      {/* Quick Actions */}
+      <div className="mt-6 grid gap-3 sm:grid-cols-2">
+        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-2xs transition hover:border-amber-400 dark:border-stone-800 dark:bg-stone-900">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+            <FileUp className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+              Open PDF from Device
+            </div>
+            <div className="text-xs text-stone-500 dark:text-stone-400">
+              Works offline on phone &amp; PC
+            </div>
+          </div>
+          <input
+            type="file"
+            accept="application/pdf,.pdf"
+            onChange={handleLocalUpload}
+            className="hidden"
+          />
+        </label>
+
+        <button
+          type="button"
+          onClick={handleOpenSample}
+          className="flex items-center gap-3 rounded-2xl border border-stone-200 bg-white p-4 text-left shadow-2xs transition hover:border-amber-400 dark:border-stone-800 dark:bg-stone-900"
+        >
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-200">
+            <Sparkles className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+              Try Sample Book
+            </div>
+            <div className="text-xs text-stone-500 dark:text-stone-400">
+              Test paragraph notes &amp; chapter gists right now
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* Google Drive PDFs */}
+      {driveFiles.length > 0 && (
+        <section className="mt-8">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+            Google Drive PDFs ({driveFiles.length})
+          </h2>
+          <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+            {driveFiles.map((file) => (
+              <button
+                key={file.id}
+                type="button"
+                onClick={() => handleOpenDrivePdf(file)}
+                disabled={openingId === file.id}
+                className="flex items-center justify-between rounded-xl border border-stone-200 bg-white p-3.5 text-left transition hover:border-amber-400 dark:border-stone-800 dark:bg-stone-900"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <Cloud className="h-5 w-5 shrink-0 text-amber-600" />
+                  <span className="truncate text-sm font-medium text-stone-900 dark:text-stone-100">
+                    {file.name}
+                  </span>
+                </div>
+                {openingId === file.id && <Loader2 className="h-4 w-4 animate-spin text-amber-600" />}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Offline / Recent Library */}
+      <section className="mt-8">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+          Your Library ({books.length})
+        </h2>
+        {books.length === 0 ? (
+          <div className="mt-3 rounded-2xl border border-dashed border-stone-300 p-8 text-center text-sm text-stone-500 dark:border-stone-700 dark:text-stone-400">
+            No books opened yet. Connect Google Drive, upload a PDF, or try the Sample Book above.
+          </div>
+        ) : (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {books.map((book) => (
+              <div
+                key={book.id}
+                className="flex items-center justify-between rounded-xl border border-stone-200 bg-white p-4 shadow-2xs dark:border-stone-800 dark:bg-stone-900"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleOpenCachedBook(book)}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                >
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                    <BookOpen className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">
+                      {book.title}
+                    </div>
+                    <div className="text-xs text-stone-500 dark:text-stone-400">
+                      {book.source === "drive" ? "Google Drive · Cached" : "Local PDF"}
+                      {book.lastPage ? ` · Page ${book.lastPage}` : ""}
+                      {book.pageCount ? `/${book.pageCount}` : ""}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleDeleteBook(book.id)}
+                  className="ml-2 rounded-lg p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                  aria-label="Remove book from library"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </main>
   );
 }

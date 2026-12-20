@@ -2,14 +2,41 @@
   "name": "book-voice-reader",
   "version": "0.1.0",
   "private": true,
+  "description": "PDF Book Reader with paragraph and chapter-gist voice notes",
+  "author": "BookVoice",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "electron:build": "next build && electron-builder --win"
+  },
+  "build": {
+    "appId": "com.bookvoice.reader",
+    "productName": "BookVoice",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "out/**/*",
+      "electron/**/*"
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        "portable",
+        "dir"
+      ]
+    }
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "lucide-react": "^1.92.0",
     "next": "16.5.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -18,6 +45,8 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
     "tailwindcss": "4.3.3",
