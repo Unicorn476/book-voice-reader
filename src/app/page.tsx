@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   FileUp,
   Headphones,
   Loader2,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -34,6 +37,9 @@ export default function HomePage() {
   const [loadingDrive, setLoadingDrive] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [driveOpen, setDriveOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(true);
+  const [driveSearch, setDriveSearch] = useState("");
 
   const refreshLibrary = useCallback(async () => {
     const saved = await listBooks();
@@ -281,80 +287,134 @@ export default function HomePage() {
         </button>
       </div>
 
-      {/* Google Drive PDFs */}
+      {/* Google Drive PDFs (Collapsible) */}
       {driveFiles.length > 0 && (
-        <section className="mt-8">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-            Google Drive PDFs ({driveFiles.length})
-          </h2>
-          <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
-            {driveFiles.map((file) => (
-              <button
-                key={file.id}
-                type="button"
-                onClick={() => handleOpenDrivePdf(file)}
-                disabled={openingId === file.id}
-                className="flex items-center justify-between rounded-xl border border-stone-200 bg-white p-3.5 text-left transition hover:border-amber-400 dark:border-stone-800 dark:bg-stone-900"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <Cloud className="h-5 w-5 shrink-0 text-amber-600" />
-                  <span className="truncate text-sm font-medium text-stone-900 dark:text-stone-100">
-                    {file.name}
-                  </span>
-                </div>
-                {openingId === file.id && <Loader2 className="h-4 w-4 animate-spin text-amber-600" />}
-              </button>
-            ))}
-          </div>
+        <section className="mt-6 rounded-2xl border border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900">
+          <button
+            type="button"
+            onClick={() => setDriveOpen((v) => !v)}
+            className="flex w-full items-center justify-between px-4 py-3.5 text-left"
+          >
+            <div className="flex items-center gap-2.5">
+              <Cloud className="h-4 w-4 text-amber-600" />
+              <span className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                Google Drive PDFs ({driveFiles.length})
+              </span>
+            </div>
+            {driveOpen ? (
+              <ChevronUp className="h-4 w-4 text-stone-500" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-stone-500" />
+            )}
+          </button>
+
+          {driveOpen && (
+            <div className="border-t border-stone-200 p-4 dark:border-stone-800">
+              <div className="relative mb-3">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
+                <input
+                  type="text"
+                  value={driveSearch}
+                  onChange={(e) => setDriveSearch(e.target.value)}
+                  placeholder="Search your Drive PDFs..."
+                  className="w-full rounded-xl border border-stone-200 bg-stone-50 py-2 pl-9 pr-3 text-sm text-stone-900 focus:border-amber-500 focus:outline-none dark:border-stone-700 dark:bg-stone-800 dark:text-stone-100"
+                />
+              </div>
+              <div className="grid max-h-80 gap-2 overflow-y-auto sm:grid-cols-2">
+                {driveFiles
+                  .filter((f) =>
+                    f.name.toLowerCase().includes(driveSearch.trim().toLowerCase())
+                  )
+                  .map((file) => (
+                    <button
+                      key={file.id}
+                      type="button"
+                      onClick={() => handleOpenDrivePdf(file)}
+                      disabled={openingId === file.id}
+                      className="flex items-center justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-3 text-left transition hover:border-amber-400 dark:border-stone-700 dark:bg-stone-800/60"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Cloud className="h-4 w-4 shrink-0 text-amber-600" />
+                        <span className="truncate text-xs font-medium text-stone-900 dark:text-stone-100">
+                          {file.name}
+                        </span>
+                      </div>
+                      {openingId === file.id && (
+                        <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
+                      )}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
-      {/* Offline / Recent Library */}
-      <section className="mt-8">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-          Your Library ({books.length})
-        </h2>
-        {books.length === 0 ? (
-          <div className="mt-3 rounded-2xl border border-dashed border-stone-300 p-8 text-center text-sm text-stone-500 dark:border-stone-700 dark:text-stone-400">
-            No books opened yet. Connect Google Drive, upload a PDF, or try the Sample Book above.
+      {/* Offline / Recent Library (Collapsible) */}
+      <section className="mt-6 rounded-2xl border border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900">
+        <button
+          type="button"
+          onClick={() => setLibraryOpen((v) => !v)}
+          className="flex w-full items-center justify-between px-4 py-3.5 text-left"
+        >
+          <div className="flex items-center gap-2.5">
+            <BookOpen className="h-4 w-4 text-amber-600" />
+            <span className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+              Your Library ({books.length})
+            </span>
           </div>
-        ) : (
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            {books.map((book) => (
-              <div
-                key={book.id}
-                className="flex items-center justify-between rounded-xl border border-stone-200 bg-white p-4 shadow-2xs dark:border-stone-800 dark:bg-stone-900"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleOpenCachedBook(book)}
-                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-                    <BookOpen className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">
-                      {book.title}
-                    </div>
-                    <div className="text-xs text-stone-500 dark:text-stone-400">
-                      {book.source === "drive" ? "Google Drive · Cached" : "Local PDF"}
-                      {book.lastPage ? ` · Page ${book.lastPage}` : ""}
-                      {book.pageCount ? `/${book.pageCount}` : ""}
-                    </div>
-                  </div>
-                </button>
+          {libraryOpen ? (
+            <ChevronUp className="h-4 w-4 text-stone-500" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-stone-500" />
+          )}
+        </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleDeleteBook(book.id)}
-                  className="ml-2 rounded-lg p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-                  aria-label="Remove book from library"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+        {libraryOpen && (
+          <div className="border-t border-stone-200 p-4 dark:border-stone-800">
+            {books.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-300 p-6 text-center text-sm text-stone-500 dark:border-stone-700 dark:text-stone-400">
+                No books opened yet. Expand Google Drive PDFs above, upload a PDF, or try the Sample Book.
               </div>
-            ))}
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {books.map((book) => (
+                  <div
+                    key={book.id}
+                    className="flex items-center justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 dark:border-stone-700 dark:bg-stone-800/60"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCachedBook(book)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                        <BookOpen className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">
+                          {book.title}
+                        </div>
+                        <div className="text-xs text-stone-500 dark:text-stone-400">
+                          {book.source === "drive" ? "Google Drive · Cached" : "Local PDF"}
+                          {book.lastPage ? ` · Page ${book.lastPage}` : ""}
+                          {book.pageCount ? `/${book.pageCount}` : ""}
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBook(book.id)}
+                      className="ml-2 rounded-lg p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                      aria-label="Remove book from library"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </section>
