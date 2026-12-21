@@ -1,3 +1,6 @@
+import { Capacitor } from "@capacitor/core";
+import { App } from "@capacitor/app";
+import { Browser } from "@capacitor/browser";
 import type { AudioNote, ChapterMarker } from "@/types/book";
 import { getExtensionForMime } from "@/lib/audio";
 
@@ -113,10 +116,74 @@ export function loadGoogleIdentityScript(): Promise<void> {
   });
 }
 
+const NATIVE_OAUTH_REDIRECT = "https://book-voice-reader.vercel.app/oauth-callback";
+
 export async function requestDriveAccessToken(
   clientId: string,
   opts?: { silent?: boolean }
 ): Promise<string> {
+  if (Capacitor.isNativePlatform()) {
+    if (opts?.silent) {
+      throw new Error("Silent refresh skipped on native");
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let handle: { remove: () => Promise<void> } | null = null;
+
+      const cleanup = () => {
+        handle?.remove().catch(() => {});
+        Browser.close().catch(() => {});
+      };
+
+      App.addListener("appUrlOpen", ({ url }) => {
+        if (settled || !url.startsWith("com.bookvoice.reader://oauth")) return;
+        const hashIdx = url.indexOf("#");
+        const queryIdx = url.indexOf("?");
+        const rawParams =
+          hashIdx >= 0
+            ? url.slice(hashIdx + 1)
+            : queryIdx >= 0
+            ? url.slice(queryIdx + 1)
+            : "";
+        const params = new URLSearchParams(rawParams);
+        const token = params.get("access_token");
+        const expiresIn = Number(params.get("expires_in") || "3500");
+        const error = params.get("error");
+
+        settled = true;
+        cleanup();
+        if (error || !token) {
+          reject(new Error(error || "Google sign-in cancelled"));
+        } else {
+          saveDriveToken(token, expiresIn);
+          resolve(token);
+        }
+      }).then((listener) => {
+        handle = listener;
+      });
+
+      const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      authUrl.searchParams.set("client_id", clientId);
+      authUrl.searchParams.set("redirect_uri", NATIVE_OAUTH_REDIRECT);
+      authUrl.searchParams.set("response_type", "token");
+      authUrl.searchParams.set(
+        "scope",
+        "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+      );
+      authUrl.searchParams.set("include_granted_scopes", "true");
+      authUrl.searchParams.set("prompt", "select_account");
+
+      Browser.open({ url: authUrl.toString() }).catch((err) => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err instanceof Error ? err : new Error("Failed to open browser"));
+        }
+      });
+    });
+  }
+
   await loadGoogleIdentityScript();
   return new Promise((resolve, reject) => {
     const oauth2 = window.google?.accounts?.oauth2;
