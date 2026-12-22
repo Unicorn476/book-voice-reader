@@ -880,41 +880,60 @@ export function PdfReader({
             >
               <canvas ref={canvasRef} className="block" />
 
-              {/* Pinned Notes at their exact (xRatio, yRatio) spot */}
+              {/* Pinned Notes: translucent highlight on word (never blocks text) + margin badge */}
               {pagePinNotes.map((note) => {
                 const isSelected = activeNoteId === note.id;
                 const isText = note.mode === "text";
                 const leftPct = Math.max(4, Math.min(88, (note.xRatio ?? 0.9) * 100));
                 const topPct = Math.max(2, Math.min(94, note.yRatio * 100));
+                const selectThisNote = (e: React.MouseEvent) => {
+                  e.stopPropagation();
+                  setActiveNoteId(note.id);
+                  setSidebarTab("notes");
+                  setShowSidebar(true);
+                };
                 return (
-                  <button
-                    key={note.id}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveNoteId(note.id);
-                      setSidebarTab("notes");
-                      setShowSidebar(true);
-                    }}
-                    style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-                    className={`absolute z-10 -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold shadow-md transition ${
-                      isSelected
-                        ? "bg-stone-900 text-white ring-2 ring-amber-400 dark:bg-amber-400 dark:text-stone-950"
-                        : isText
-                        ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                        : "bg-amber-600 text-white hover:bg-amber-700"
-                    }`}
-                    title={note.paragraphSnippet}
-                  >
-                    {isText ? (
-                      <FileText className="h-3 w-3" />
-                    ) : (
-                      <>
-                        <Headphones className="h-3 w-3" />
-                        <span>{note.durationSec}s</span>
-                      </>
-                    )}
-                  </button>
+                  <div key={note.id}>
+                    {/* Translucent highlight over the exact word/spot so text remains 100% readable */}
+                    <button
+                      type="button"
+                      onClick={selectThisNote}
+                      style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                      title={note.paragraphSnippet}
+                      aria-label={`View note: ${note.paragraphSnippet}`}
+                      className={`absolute z-10 h-3.5 w-12 -translate-x-1/2 -translate-y-1/2 rounded-xs border-b-2 transition ${
+                        isSelected
+                          ? "border-amber-600 bg-amber-300/45 ring-1 ring-amber-500/60"
+                          : isText
+                          ? "border-emerald-600 bg-emerald-300/35 hover:bg-emerald-300/50"
+                          : "border-amber-600 bg-amber-300/35 hover:bg-amber-300/50"
+                      }`}
+                    />
+
+                    {/* Clickable badge placed cleanly in the right margin */}
+                    <button
+                      type="button"
+                      onClick={selectThisNote}
+                      style={{ top: `${topPct}%` }}
+                      className={`absolute right-1.5 z-10 -translate-y-1/2 flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold shadow-md transition ${
+                        isSelected
+                          ? "bg-stone-900 text-white ring-2 ring-amber-400 dark:bg-amber-400 dark:text-stone-950"
+                          : isText
+                          ? "bg-emerald-600/90 text-white hover:bg-emerald-700"
+                          : "bg-amber-600/90 text-white hover:bg-amber-700"
+                      }`}
+                      title={note.paragraphSnippet}
+                    >
+                      {isText ? (
+                        <FileText className="h-3 w-3" />
+                      ) : (
+                        <>
+                          <Headphones className="h-3 w-3" />
+                          <span>{note.durationSec}s</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 );
               })}
 
