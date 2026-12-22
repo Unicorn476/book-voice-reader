@@ -3,6 +3,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const LIVE_URL = "https://book-voice-reader.vercel.app";
 const OUT_DIR = path.join(__dirname, "..", "out");
 
 const MIME_TYPES = {
@@ -18,7 +19,7 @@ const MIME_TYPES = {
   ".woff2": "font/woff2",
 };
 
-function startStaticServer() {
+function startLocalFallbackServer() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
@@ -41,7 +42,6 @@ function startStaticServer() {
       fs.createReadStream(filePath).pipe(res);
     });
 
-    // Prefer port 3000 so Google OAuth http://localhost:3000 works out of the box
     server.on("error", () => {
       server.listen(0, "127.0.0.1", () => {
         const addr = server.address();
@@ -58,16 +58,9 @@ function startStaticServer() {
 let serverRef = null;
 
 async function createWindow() {
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    if (permission === "media" || permission === "audioCapture") {
-      callback(true);
-      return;
-    }
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
     callback(true);
   });
-
-  const { server, port } = await startStaticServer();
-  serverRef = server;
 
   const win = new BrowserWindow({
     width: 1280,
@@ -97,7 +90,15 @@ async function createWindow() {
     return { action: "deny" };
   });
 
-  await win.loadURL(`http://localhost:${port}`);
+  // Load live Vercel URL for automatic updates (cached offline via Service Worker);
+  // fall back to bundled local static server if offline on first launch.
+  try {
+    await win.loadURL(LIVE_URL);
+  } catch {
+    const { server, port } = await startLocalFallbackServer();
+    serverRef = server;
+    await win.loadURL(`http://localhost:${port}`);
+  }
 }
 
 app.whenReady().then(createWindow);

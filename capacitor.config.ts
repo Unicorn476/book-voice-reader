@@ -5,6 +5,7 @@ const config: CapacitorConfig = {
   appName: "BookVoice",
   webDir: "out",
   server: {
+    url: "https://book-voice-reader.vercel.app",
     androidScheme: "https",
   },
 };
