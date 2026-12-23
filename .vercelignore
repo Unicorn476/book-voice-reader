@@ -1,0 +1,10 @@
+.next
+out
+node_modules
+android
+electron
+dist-electron
+.github
+BookVoice.cmd
+desktop-server.mjs
+capacitor.config.ts
