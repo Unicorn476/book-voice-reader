@@ -12,18 +12,22 @@ export interface BookMeta {
 
 export type NoteType = "paragraph" | "chapter-gist";
 export type NoteMode = "audio" | "text";
+export type NoteScope = "word" | "paragraph";
 
 export interface AudioNote {
   id: string;
   bookId: string;
   type: NoteType;
   mode?: NoteMode; // defaults to "audio" for backward compatibility
+  scope?: NoteScope;
   pageNumber: number;
   chapterTitle?: string;
   paragraphSnippet: string;
   textContent?: string; // used when mode === "text"
   yRatio: number; // 0..1 vertical position on PDF page
   xRatio?: number; // 0..1 horizontal position on PDF page
+  wRatio?: number; // 0..1 highlight width
+  hRatio?: number; // 0..1 highlight height
   audioId: string;
   driveAudioFileId?: string;
   mimeType: string;

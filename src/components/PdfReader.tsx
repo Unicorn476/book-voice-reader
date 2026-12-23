@@ -36,7 +36,7 @@ import {
   saveChapterMarker,
 } from "@/lib/storage";
 import { loadBookNotesFromDrive, syncBookNotesToDrive } from "@/lib/googleDrive";
-import type { AudioNote, BookMeta, ChapterMarker, NoteType } from "@/types/book";
+import type { AudioNote, BookMeta, ChapterMarker, NoteScope, NoteType } from "@/types/book";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
@@ -52,11 +52,19 @@ interface TextSpanBox {
   hRatio: number;
 }
 
-interface ActionPopupState {
-  open: boolean;
+interface PinTarget {
+  snippet: string;
   xRatio: number;
   yRatio: number;
-  snippet: string;
+  wRatio: number;
+  hRatio: number;
+}
+
+interface ActionPopupState {
+  open: boolean;
+  scope: NoteScope;
+  wordTarget: PinTarget;
+  paragraphTarget: PinTarget;
 }
 
 interface PdfReaderProps {
@@ -103,18 +111,21 @@ export function PdfReader({
   // Floating long-press / double-tap action popup
   const [actionPopup, setActionPopup] = useState<ActionPopupState>({
     open: false,
-    xRatio: 0.5,
-    yRatio: 0.3,
-    snippet: "",
+    scope: "word",
+    wordTarget: { snippet: "", xRatio: 0.5, yRatio: 0.3, wRatio: 0.06, hRatio: 0.022 },
+    paragraphTarget: { snippet: "", xRatio: 0.3, yRatio: 0.25, wRatio: 0.5, hRatio: 0.1 },
   });
 
   // Audio Recorder & Quick Text Note modal state
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [quickNoteOpen, setQuickNoteOpen] = useState(false);
   const [noteType, setNoteType] = useState<NoteType>("paragraph");
+  const [noteScope, setNoteScope] = useState<NoteScope>("word");
   const [noteSnippet, setNoteSnippet] = useState("");
   const [noteXRatio, setNoteXRatio] = useState(0.5);
   const [noteYRatio, setNoteYRatio] = useState(0.2);
+  const [noteWRatio, setNoteWRatio] = useState<number | undefined>(undefined);
+  const [noteHRatio, setNoteHRatio] = useState<number | undefined>(undefined);
   const [noteChapterTitle, setNoteChapterTitle] = useState<string | undefined>(undefined);
 
   // Chapter / Sub-chapter creator
@@ -236,14 +247,25 @@ export function PdfReader({
           const x = tx[4];
           const y = tx[5];
           const w = (item.width || 20) * effectiveScale;
-          const h = Math.max(12, Math.abs(tx[3]) || 14);
-          spans.push({
-            text: item.str.trim(),
-            xRatio: Math.max(0, Math.min(1, x / viewport.width)),
-            yRatio: Math.max(0, Math.min(1, (y - h) / viewport.height)),
-            wRatio: Math.max(0.02, Math.min(1, w / viewport.width)),
-            hRatio: Math.max(0.02, Math.min(0.15, h / viewport.height)),
-          });
+          const h = Math.max(11, Math.abs(tx[3]) || 13);
+          const raw = item.str;
+          const totalLen = Math.max(1, raw.length);
+
+          // Split multi-word items into individual word bounding boxes so single-word pinning is exact
+          const regex = /\S+/g;
+          let match: RegExpExecArray | null;
+          while ((match = regex.exec(raw)) !== null) {
+            const word = match[0];
+            const wordX = x + (match.index / totalLen) * w;
+            const wordW = (word.length / totalLen) * w;
+            spans.push({
+              text: word,
+              xRatio: Math.max(0, Math.min(1, wordX / viewport.width)),
+              yRatio: Math.max(0, Math.min(1, (y - h) / viewport.height)),
+              wRatio: Math.max(0.012, Math.min(1, wordW / viewport.width)),
+              hRatio: Math.max(0.016, Math.min(0.12, h / viewport.height)),
+            });
+          }
         }
         setTextSpans(spans);
 
@@ -316,29 +338,152 @@ export function PdfReader({
     return notes;
   }, [notes, notesFilter, pageNumber]);
 
-  // Find nearby line/word snippet at (xRatio, yRatio)
-  const findSnippetAtPoint = useCallback(
-    (xRatio: number, yRatio: number): string => {
+  // Compute exact word target + column-aware whole-paragraph target at (xRatio, yRatio)
+  const findTargetsAtPoint = useCallback(
+    (xRatio: number, yRatio: number): { wordTarget: PinTarget; paragraphTarget: PinTarget } => {
       const selected = window.getSelection()?.toString().trim();
-      if (selected) return selected.slice(0, 180);
 
-      // Find spans on the same horizontal band (within 2.5% vertical distance)
-      const nearbyLine = textSpans
-        .filter((s) => Math.abs(s.yRatio + s.hRatio * 0.5 - yRatio) < 0.025)
-        .sort((a, b) => a.xRatio - b.xRatio);
-
-      if (nearbyLine.length > 0) {
-        // Also find exact word if user tapped directly on one
-        const exactWord = nearbyLine.find(
-          (s) => xRatio >= s.xRatio - 0.02 && xRatio <= s.xRatio + s.wRatio + 0.02
-        );
-        const lineText = nearbyLine.map((s) => s.text).join(" ");
-        if (exactWord && lineText.length > 60) {
-          return `${exactWord.text} — ${lineText.slice(0, 120)}`;
+      // 1. Find closest word span
+      let bestSpan: TextSpanBox | null = null;
+      let bestDist = Infinity;
+      for (const s of textSpans) {
+        const cx = s.xRatio + s.wRatio * 0.5;
+        const cy = s.yRatio + s.hRatio * 0.5;
+        const dx = Math.max(0, Math.abs(xRatio - cx) - s.wRatio * 0.5);
+        const dy = Math.max(0, Math.abs(yRatio - cy) - s.hRatio * 0.5);
+        const dist = dx + dy * 2.5;
+        if (dist < bestDist && dy < 0.025 && dx < 0.04) {
+          bestDist = dist;
+          bestSpan = s;
         }
-        return lineText.slice(0, 160);
       }
-      return `Page ${pageNumber} note`;
+
+      const wordTarget: PinTarget = bestSpan
+        ? {
+            snippet: selected ? selected.slice(0, 180) : bestSpan.text,
+            xRatio: bestSpan.xRatio,
+            yRatio: bestSpan.yRatio,
+            wRatio: bestSpan.wRatio,
+            hRatio: bestSpan.hRatio,
+          }
+        : {
+            snippet: selected ? selected.slice(0, 180) : `Page ${pageNumber} spot`,
+            xRatio: Math.max(0.02, xRatio - 0.03),
+            yRatio: Math.max(0.02, yRatio - 0.01),
+            wRatio: 0.06,
+            hRatio: 0.022,
+          };
+
+      // 2. Group contiguous lines in the same column into a Whole Paragraph
+      if (!bestSpan) {
+        return {
+          wordTarget,
+          paragraphTarget: {
+            snippet: selected ? selected.slice(0, 220) : `Page ${pageNumber} paragraph`,
+            xRatio: Math.max(0.05, xRatio - 0.25),
+            yRatio: Math.max(0.03, yRatio - 0.05),
+            wRatio: 0.5,
+            hRatio: 0.1,
+          },
+        };
+      }
+
+      // Group spans into visual lines, keeping only spans in the same column as bestSpan
+      const anchorX = bestSpan.xRatio + bestSpan.wRatio * 0.5;
+      const lineMap = new Map<number, TextSpanBox[]>();
+      for (const s of textSpans) {
+        const key = Math.round((s.yRatio + s.hRatio * 0.5) * 120);
+        const arr = lineMap.get(key) || [];
+        arr.push(s);
+        lineMap.set(key, arr);
+      }
+
+      // For each line, keep only the horizontal segment connected to anchorX (no >0.08 column gap)
+      interface LineSegment {
+        yMid: number;
+        minX: number;
+        maxX: number;
+        minY: number;
+        maxY: number;
+        text: string;
+      }
+      const segments: LineSegment[] = [];
+      for (const arr of lineMap.values()) {
+        const sorted = arr.sort((a, b) => a.xRatio - b.xRatio);
+        // Split into column segments separated by gap > 0.06
+        const groups: TextSpanBox[][] = [];
+        for (const s of sorted) {
+          const cur = groups[groups.length - 1];
+          if (!cur) {
+            groups.push([s]);
+          } else {
+            const prev = cur[cur.length - 1];
+            if (s.xRatio - (prev.xRatio + prev.wRatio) > 0.06) {
+              groups.push([s]);
+            } else {
+              cur.push(s);
+            }
+          }
+        }
+        // Pick the segment overlapping or nearest anchorX within column bounds
+        const colSeg = groups.find((g) => {
+          const gMin = g[0].xRatio;
+          const gMax = g[g.length - 1].xRatio + g[g.length - 1].wRatio;
+          return anchorX >= gMin - 0.15 && anchorX <= gMax + 0.15;
+        });
+        if (!colSeg) continue;
+        const minX = colSeg[0].xRatio;
+        const maxX = Math.max(...colSeg.map((s) => s.xRatio + s.wRatio));
+        const minY = Math.min(...colSeg.map((s) => s.yRatio));
+        const maxY = Math.max(...colSeg.map((s) => s.yRatio + s.hRatio));
+        segments.push({
+          yMid: (minY + maxY) * 0.5,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          text: colSeg.map((s) => s.text).join(" "),
+        });
+      }
+
+      segments.sort((a, b) => a.yMid - b.yMid);
+      const anchorY = bestSpan.yRatio + bestSpan.hRatio * 0.5;
+      let anchorIdx = segments.findIndex((seg) => Math.abs(seg.yMid - anchorY) < 0.015);
+      if (anchorIdx < 0) anchorIdx = 0;
+
+      let startIdx = anchorIdx;
+      while (startIdx > 0 && segments[startIdx].yMid - segments[startIdx - 1].yMid < 0.026) {
+        startIdx--;
+      }
+      let endIdx = anchorIdx;
+      while (
+        endIdx < segments.length - 1 &&
+        segments[endIdx + 1].yMid - segments[endIdx].yMid < 0.026
+      ) {
+        endIdx++;
+      }
+
+      const paraLines = segments.slice(startIdx, endIdx + 1);
+      if (paraLines.length === 0) {
+        return { wordTarget, paragraphTarget: wordTarget };
+      }
+
+      const pMinX = Math.min(...paraLines.map((l) => l.minX));
+      const pMaxX = Math.max(...paraLines.map((l) => l.maxX));
+      const pMinY = Math.min(...paraLines.map((l) => l.minY));
+      const pMaxY = Math.max(...paraLines.map((l) => l.maxY));
+      const pText = paraLines.map((l) => l.text).join(" ").slice(0, 240);
+
+      return {
+        wordTarget,
+        paragraphTarget: {
+          snippet: selected ? selected.slice(0, 240) : pText,
+          xRatio: pMinX,
+          yRatio: pMinY,
+          wRatio: Math.max(0.1, pMaxX - pMinX),
+          hRatio: Math.max(0.03, pMaxY - pMinY),
+        },
+      };
     },
     [textSpans, pageNumber]
   );
@@ -347,22 +492,27 @@ export function PdfReader({
     (clientX: number, clientY: number, rect: DOMRect) => {
       const xRatio = Math.max(0.04, Math.min(0.96, (clientX - rect.left) / rect.width));
       const yRatio = Math.max(0.04, Math.min(0.94, (clientY - rect.top) / rect.height));
-      const snippet = findSnippetAtPoint(xRatio, yRatio);
+      const { wordTarget, paragraphTarget } = findTargetsAtPoint(xRatio, yRatio);
       setActionPopup({
         open: true,
-        xRatio,
-        yRatio,
-        snippet,
+        scope: "word",
+        wordTarget,
+        paragraphTarget,
       });
     },
-    [findSnippetAtPoint]
+    [findTargetsAtPoint]
   );
 
   const openNoteModalFromPopup = (mode: "audio" | "text") => {
+    const target =
+      actionPopup.scope === "paragraph" ? actionPopup.paragraphTarget : actionPopup.wordTarget;
     setNoteType("paragraph");
-    setNoteSnippet(actionPopup.snippet);
-    setNoteXRatio(actionPopup.xRatio);
-    setNoteYRatio(actionPopup.yRatio);
+    setNoteScope(actionPopup.scope);
+    setNoteSnippet(target.snippet);
+    setNoteXRatio(target.xRatio);
+    setNoteYRatio(target.yRatio);
+    setNoteWRatio(target.wRatio);
+    setNoteHRatio(target.hRatio);
     setNoteChapterTitle(currentChapter?.title);
     setActionPopup((p) => ({ ...p, open: false }));
     if (mode === "audio") {
@@ -374,6 +524,7 @@ export function PdfReader({
 
   const openChapterGist = (mode: "audio" | "text") => {
     setNoteType("chapter-gist");
+    setNoteScope("paragraph");
     setNoteChapterTitle(currentChapter?.title || `Chapter (Page ${pageNumber})`);
     setNoteSnippet(
       currentChapter?.title
@@ -382,6 +533,8 @@ export function PdfReader({
     );
     setNoteXRatio(0.5);
     setNoteYRatio(0.05);
+    setNoteWRatio(undefined);
+    setNoteHRatio(undefined);
     if (mode === "audio") {
       setRecorderOpen(true);
     } else {
@@ -500,11 +653,14 @@ export function PdfReader({
       bookId: book.id,
       type: noteType,
       mode: "audio",
+      scope: noteScope,
       pageNumber,
       chapterTitle: chapterTitle || currentChapter?.title,
       paragraphSnippet: snippet,
       xRatio: noteXRatio,
       yRatio: noteYRatio,
+      wRatio: noteWRatio,
+      hRatio: noteHRatio,
       audioId: `audio-${id}`,
       mimeType,
       durationSec,
@@ -533,12 +689,15 @@ export function PdfReader({
       bookId: book.id,
       type: noteType,
       mode: "text",
+      scope: noteScope,
       pageNumber,
       chapterTitle: chapterTitle || currentChapter?.title,
       paragraphSnippet: snippet,
       textContent,
       xRatio: noteXRatio,
       yRatio: noteYRatio,
+      wRatio: noteWRatio,
+      hRatio: noteHRatio,
       audioId: `text-${id}`,
       mimeType: "text/plain",
       durationSec: 0,
@@ -880,12 +1039,19 @@ export function PdfReader({
             >
               <canvas ref={canvasRef} className="block" />
 
-              {/* Pinned Notes: translucent highlight on word (never blocks text) + margin badge */}
+              {/* Pinned Notes: exact word highlight OR whole-paragraph highlight + margin badge */}
               {pagePinNotes.map((note) => {
                 const isSelected = activeNoteId === note.id;
                 const isText = note.mode === "text";
-                const leftPct = Math.max(4, Math.min(88, (note.xRatio ?? 0.9) * 100));
-                const topPct = Math.max(2, Math.min(94, note.yRatio * 100));
+                const isParagraph = note.scope === "paragraph";
+                const leftPct = Math.max(1, Math.min(95, (note.xRatio ?? 0.85) * 100));
+                const topPct = Math.max(1, Math.min(95, note.yRatio * 100));
+                const widthPct = Math.max(1.5, Math.min(96, (note.wRatio ?? 0.06) * 100));
+                const heightPct = Math.max(1.8, Math.min(85, (note.hRatio ?? 0.022) * 100));
+                const badgeTopPct = isParagraph
+                  ? Math.min(94, topPct + heightPct * 0.5)
+                  : Math.min(94, topPct + heightPct * 0.5);
+
                 const selectThisNote = (e: React.MouseEvent) => {
                   e.stopPropagation();
                   setActiveNoteId(note.id);
@@ -894,19 +1060,26 @@ export function PdfReader({
                 };
                 return (
                   <div key={note.id}>
-                    {/* Translucent highlight over the exact word/spot so text remains 100% readable */}
+                    {/* Exact word box OR whole-paragraph translucent highlight (never blocks text) */}
                     <button
                       type="button"
                       onClick={selectThisNote}
-                      style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                      style={{
+                        left: `${leftPct}%`,
+                        top: `${topPct}%`,
+                        width: `${widthPct}%`,
+                        height: `${heightPct}%`,
+                      }}
                       title={note.paragraphSnippet}
                       aria-label={`View note: ${note.paragraphSnippet}`}
-                      className={`absolute z-10 h-3.5 w-12 -translate-x-1/2 -translate-y-1/2 rounded-xs border-b-2 transition ${
+                      className={`absolute z-10 rounded-xs transition ${
+                        isParagraph ? "border-l-4" : "border-b-2"
+                      } ${
                         isSelected
-                          ? "border-amber-600 bg-amber-300/45 ring-1 ring-amber-500/60"
+                          ? "border-amber-600 bg-amber-300/35 ring-1 ring-amber-500/60"
                           : isText
-                          ? "border-emerald-600 bg-emerald-300/35 hover:bg-emerald-300/50"
-                          : "border-amber-600 bg-amber-300/35 hover:bg-amber-300/50"
+                          ? "border-emerald-600 bg-emerald-300/25 hover:bg-emerald-300/40"
+                          : "border-amber-600 bg-amber-300/25 hover:bg-amber-300/40"
                       }`}
                     />
 
@@ -914,7 +1087,7 @@ export function PdfReader({
                     <button
                       type="button"
                       onClick={selectThisNote}
-                      style={{ top: `${topPct}%` }}
+                      style={{ top: `${badgeTopPct}%` }}
                       className={`absolute right-1.5 z-10 -translate-y-1/2 flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold shadow-md transition ${
                         isSelected
                           ? "bg-stone-900 text-white ring-2 ring-amber-400 dark:bg-amber-400 dark:text-stone-950"
@@ -941,24 +1114,71 @@ export function PdfReader({
               {actionPopup.open && (
                 <div
                   style={{
-                    left: `${Math.max(18, Math.min(82, actionPopup.xRatio * 100))}%`,
-                    top: `${Math.max(14, Math.min(84, actionPopup.yRatio * 100))}%`,
+                    left: `${Math.max(
+                      22,
+                      Math.min(
+                        78,
+                        (actionPopup.scope === "paragraph"
+                          ? actionPopup.paragraphTarget.xRatio + actionPopup.paragraphTarget.wRatio * 0.5
+                          : actionPopup.wordTarget.xRatio) * 100
+                      )
+                    )}%`,
+                    top: `${Math.max(
+                      18,
+                      Math.min(
+                        82,
+                        (actionPopup.scope === "paragraph"
+                          ? actionPopup.paragraphTarget.yRatio
+                          : actionPopup.wordTarget.yRatio) * 100
+                      )
+                    )}%`,
                   }}
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute z-30 w-60 -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-stone-200 bg-white p-3 shadow-2xl dark:border-stone-700 dark:bg-stone-900"
+                  className="absolute z-30 w-64 -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-stone-200 bg-white p-3 shadow-2xl dark:border-stone-700 dark:bg-stone-900"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="line-clamp-2 text-[11px] font-medium text-stone-600 dark:text-stone-300">
-                      “{actionPopup.snippet}”
-                    </p>
+                  <div className="flex items-center justify-between gap-2">
+                    {/* Scope Toggle: This Word vs Whole Paragraph */}
+                    <div className="flex flex-1 gap-1 rounded-lg bg-stone-100 p-0.5 dark:bg-stone-800">
+                      <button
+                        type="button"
+                        onClick={() => setActionPopup((p) => ({ ...p, scope: "word" }))}
+                        className={`flex-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                          actionPopup.scope === "word"
+                            ? "bg-white text-stone-900 shadow-2xs dark:bg-stone-700 dark:text-stone-100"
+                            : "text-stone-500 dark:text-stone-400"
+                        }`}
+                      >
+                        This Word
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActionPopup((p) => ({ ...p, scope: "paragraph" }))}
+                        className={`flex-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                          actionPopup.scope === "paragraph"
+                            ? "bg-white text-stone-900 shadow-2xs dark:bg-stone-700 dark:text-stone-100"
+                            : "text-stone-500 dark:text-stone-400"
+                        }`}
+                      >
+                        Paragraph
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setActionPopup((p) => ({ ...p, open: false }))}
-                      className="rounded p-0.5 text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800"
+                      className="rounded p-1 text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
+
+                  <p className="mt-2 line-clamp-3 rounded-lg bg-stone-50 px-2.5 py-1.5 text-[11px] text-stone-700 dark:bg-stone-800/60 dark:text-stone-300">
+                    “
+                    {actionPopup.scope === "paragraph"
+                      ? actionPopup.paragraphTarget.snippet
+                      : actionPopup.wordTarget.snippet}
+                    ”
+                  </p>
+
                   <div className="mt-2.5 grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
